@@ -77,6 +77,7 @@ It removes the kit's rules from `AGENTS.override.md` (deleting the file if nothi
 
 ## Limitations
 
+- **macOS and Linux only.** The Claude hook is a bash script and the kit calls `python3`. Windows users would need WSL.
 - **One project at a time.** Each project gets its own setup.
 - **Git worktrees** each get their own `.local/`, because excluded files aren't shared between worktrees. Keep a task's handover in the checkout where you work on it.
 - **Instruction size.** Claude Code's hook loads the rules whole up to 9,000 characters and otherwise tells Claude to read the file. Codex stops reading instruction files beyond 32 KiB by default (`project_doc_max_bytes`). The installer warns about both.
