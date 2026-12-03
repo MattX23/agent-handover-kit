@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# Usage: python3 install.py --project PATH --user NAME --tools claude|codex|both [--orchestration] [--base REF] [--plan-warn 90] [--plan-stop 95] [--context-warn 80] [--no-claude-hook] [--dry-run]; or --project PATH --update [--dry-run].
-"""Install or update agent-handover-kit in a git project.
+# Usage: python3 install.py --project PATH --user NAME --tools claude|codex|both [--orchestration] [--base REF] [--plan-warn 90] [--plan-stop 95] [--context-warn 80] [--no-claude-hook] [--dry-run]; or --project PATH --update|--uninstall [--dry-run].
+"""Install, update or uninstall agent-handover-kit in a git project.
 
 Safe to rerun: it replaces only kit-owned files in .local/tools/ and the marked block in AGENTS.override.md,
-and never touches task folders.
+and never touches task folders. Uninstalling leaves .local/ for the user to delete.
 """
 import argparse
 import json
@@ -21,6 +21,8 @@ HOOK_COMMAND = '"$CLAUDE_PROJECT_DIR"/.local/tools/' + HOOK
 CLAUDE_HOOK_OUTPUT_LIMIT = 9000
 CODEX_INSTRUCTIONS_LIMIT = 32 * 1024
 TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "both": "Claude Code and Codex"}
+EXCLUDE_COMMENT = "# agent-handover-kit"
+EXCLUDE_PATHS = {".local/": ".local", "/AGENTS.override.md": "AGENTS.override.md", "/.claude/settings.local.json": ".claude/settings.local.json"}
 
 
 def fail(message):
@@ -69,7 +71,9 @@ def render(text, values):
 def parse_args():
     parser = argparse.ArgumentParser(description="Install or update agent-handover-kit in a git project.")
     parser.add_argument("--project", required=True, help="any path inside the target git repository")
-    parser.add_argument("--update", action="store_true", help="reuse the options saved in .local/tools/config.json")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--update", action="store_true", help="reuse the options saved in .local/tools/config.json")
+    mode.add_argument("--uninstall", action="store_true", help="remove the rules block, the Claude hook entry and the git exclusions; .local/ is left for you to delete")
     parser.add_argument("--user", help="how agents refer to the person in handovers, such as a first name")
     parser.add_argument("--tools", choices=sorted(TOOL_NAMES), help="the AI tools used in this project")
     parser.add_argument("--orchestration", action="store_true", help="add the planner, orchestrator and implementer rules")
@@ -160,11 +164,113 @@ def merged_settings(path):
     return data, present
 
 
+def override_without_block(existing):
+    """Returns the override text with the kit block removed, or None when nothing else is left."""
+    if existing.count(START) != 1 or existing.count(END) != 1 or existing.index(START) > existing.index(END):
+        fail("AGENTS.override.md has damaged kit markers; fix or remove them by hand, then rerun")
+    before, rest = existing.split(START, 1)
+    after = rest.split(END, 1)[1]
+    before, after = before.rstrip("\n"), after.lstrip("\n")
+    if not (before + after).strip():
+        return None
+    return "\n\n".join(part for part in (before, after) if part).rstrip("\n") + "\n"
+
+
+def settings_without_hook(path):
+    """Returns the settings with the kit hook removed, or None when nothing else is left."""
+    data = json.loads(read(path))
+    if not isinstance(data, dict):
+        fail(f"{path} is not a JSON object")
+    hooks = data.get("hooks", {})
+    groups = []
+    for group in hooks.get("SessionStart", []):
+        kept = [hook for hook in group.get("hooks", []) if HOOK not in hook.get("command", "")]
+        if kept:
+            groups.append(dict(group, hooks=kept))
+    if groups:
+        hooks["SessionStart"] = groups
+    else:
+        hooks.pop("SessionStart", None)
+    if not hooks:
+        data.pop("hooks", None)
+    return data or None
+
+
+def uninstall(project, dry_run):
+    changes, notes, actions = [], [], []
+
+    override_path = os.path.join(project, "AGENTS.override.md")
+    override_left = os.path.isfile(override_path)
+    override_text = read(override_path) if override_left else ""
+    if START in override_text or END in override_text:
+        remaining = override_without_block(override_text)
+        if remaining is None:
+            override_left = False
+            changes.append("delete AGENTS.override.md (only the kit rules were in it)")
+            actions.append(lambda: os.remove(override_path))
+        else:
+            changes.append("remove the kit block from AGENTS.override.md (your own text is kept)")
+            actions.append(lambda: write(override_path, remaining))
+
+    settings_path = os.path.join(project, ".claude", "settings.local.json")
+    settings_left = os.path.isfile(settings_path)
+    if settings_left and HOOK in read(settings_path):
+        remaining_settings = settings_without_hook(settings_path)
+        if remaining_settings is None:
+            settings_left = False
+            changes.append("delete .claude/settings.local.json (only the kit hook was in it)")
+            actions.append(lambda: os.remove(settings_path))
+        else:
+            changes.append("remove the kit hook from .claude/settings.local.json (other settings kept)")
+            actions.append(lambda: write(settings_path, json.dumps(remaining_settings, indent=2) + "\n"))
+
+    still_there = {
+        ".local": os.path.isdir(os.path.join(project, ".local")),
+        "AGENTS.override.md": override_left,
+        ".claude/settings.local.json": settings_left,
+    }
+    code, exclude_rel = git(project, "rev-parse", "--git-path", "info/exclude")
+    exclude_path = os.path.join(project, exclude_rel)
+    lines = read(exclude_path).splitlines() if os.path.isfile(exclude_path) else []
+    if EXCLUDE_COMMENT in lines:
+        start = lines.index(EXCLUDE_COMMENT)
+        end = start + 1
+        while end < len(lines) and lines[end] in EXCLUDE_PATHS:
+            end += 1
+        kit_lines = lines[start + 1:end]
+        kept = [line for line in kit_lines if still_there[EXCLUDE_PATHS[line]]]
+        removed = [line for line in kit_lines if line not in kept]
+        if removed:
+            new_lines = lines[:start] + ([EXCLUDE_COMMENT] + kept if kept else []) + lines[end:]
+            changes.append(f"remove {', '.join(removed)} from {os.path.relpath(exclude_path, project)}")
+            actions.append(lambda: write(exclude_path, "\n".join(new_lines) + ("\n" if new_lines else "")))
+        for line in kept:
+            notes.append(f"kept {line} in {os.path.relpath(exclude_path, project)} because {EXCLUDE_PATHS[line]} still exists")
+
+    if still_there[".local"]:
+        notes.append(".local/ is left in place with its handovers. Delete it yourself when you no longer need them, then rerun --uninstall to remove its exclusion")
+
+    if not changes:
+        print(f"Nothing of the kit's left to remove in {project}.")
+    else:
+        print(("Would make" if dry_run else "Making") + f" these changes in {project}:")
+        for change in changes:
+            print(f"- {change}")
+    for note in notes:
+        print(f"Note: {note}")
+    if not dry_run:
+        for action in actions:
+            action()
+    return 0
+
+
 def main():
     args = parse_args()
     code, project = git(os.path.abspath(args.project), "rev-parse", "--show-toplevel")
     if code != 0:
         fail(f"{args.project} is not inside a git repository")
+    if args.uninstall:
+        return uninstall(project, args.dry_run)
     local = os.path.join(project, ".local")
     tools = os.path.join(local, "tools")
     config_path = os.path.join(tools, "config.json")
@@ -241,7 +347,7 @@ def main():
     write(override_path, new_override)
     if missing:
         prefix = "" if not exclude_text or exclude_text.endswith("\n") else "\n"
-        write(exclude_path, exclude_text + prefix + "# agent-handover-kit\n" + "\n".join(missing) + "\n")
+        write(exclude_path, exclude_text + prefix + EXCLUDE_COMMENT + "\n" + "\n".join(missing) + "\n")
     if options["claude_hook"]:
         hook_path = os.path.join(tools, HOOK)
         shutil.copyfile(os.path.join(KIT, "hooks", HOOK), hook_path)

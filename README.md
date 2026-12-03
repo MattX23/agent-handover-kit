@@ -27,7 +27,12 @@ git, `python3` and Claude Code and/or Codex. Nothing to install.
 
 ## Set up a project
 
-1. Clone this repository anywhere, such as `~/Code/agent-handover-kit`.
+1. Clone this repository anywhere, for example:
+
+   ```sh
+   git clone https://github.com/MattX23/agent-handover-kit.git ~/Code/agent-handover-kit
+   ```
+
 2. Open your project in Claude Code or Codex and say:
 
    > Read SETUP.md in ~/Code/agent-handover-kit and set this project up.
@@ -62,9 +67,13 @@ Run `git pull` in the kit, then tell your agent: "Update agent-handover-kit in t
 
 ## Remove
 
-1. Delete the text between `<!-- agent-handover-kit:start -->` and `<!-- agent-handover-kit:end -->` in `AGENTS.override.md`, or the whole file if nothing else is in it.
-2. Remove the `claude-session-start.sh` entry from `.claude/settings.local.json`.
-3. Delete `.local/` once you no longer need its handovers, and the `# agent-handover-kit` lines in `.git/info/exclude`.
+Tell your agent: "Uninstall agent-handover-kit from this project, following SETUP.md." Or run it yourself, adding `--dry-run` first to see the changes:
+
+```sh
+python3 ~/Code/agent-handover-kit/install.py --project . --uninstall
+```
+
+It removes the kit's rules from `AGENTS.override.md` (deleting the file if nothing else is in it), the hook from `.claude/settings.local.json`, and the kit's lines in `.git/info/exclude`. It leaves `.local/` and its handovers, and keeps `.local/` excluded from git while it exists. Delete `.local/` yourself when you no longer need it, then run the command again to remove that last exclusion.
 
 ## Limitations
 
@@ -72,7 +81,7 @@ Run `git pull` in the kit, then tell your agent: "Update agent-handover-kit in t
 - **Git worktrees** each get their own `.local/`, because excluded files aren't shared between worktrees. Keep a task's handover in the checkout where you work on it.
 - **Instruction size.** Claude Code's hook loads the rules whole up to 9,000 characters and otherwise tells Claude to read the file. Codex stops reading instruction files beyond 32 KiB by default (`project_doc_max_bytes`). The installer warns about both.
 - **Merge detection** spots branches merged with a merge commit, and branches deleted after merging. A squash or fast-forward merge is only noticed once the branch is deleted.
-- **Dropping Claude Code** (rerunning setup for Codex only) leaves the hook entry in `.claude/settings.local.json`; remove it by hand.
+- **Dropping Claude Code** (rerunning setup for Codex only) leaves the hook entry in `.claude/settings.local.json`; remove that entry by hand.
 - **Tool details change.** The orchestration rules name general behaviour (how each tool starts subagents and chooses their model). Check them against your version.
 
 ## Licence

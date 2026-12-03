@@ -72,3 +72,11 @@ The user has pulled a newer kit, or wants to change an option.
 - **Changed options:** ask the questions in step 3 again (offer the saved answers from `.local/tools/config.json` as defaults), then follow step 4. A full command line replaces all saved options.
 
 Updates rewrite only the kit block in `AGENTS.override.md` and the kit's files in `.local/tools/`. Task folders, the archive and text outside the kit markers are untouched. No drill is needed after an update.
+
+## Uninstalling
+
+1. Run `python3 <kit>/install.py --project <project> --uninstall --dry-run` and show the user the changes and notes.
+2. On approval, run it without `--dry-run`.
+3. The installer leaves `.local/` in place. Tell the user it holds their handovers and ask whether to delete it. Delete it only if they say yes in this session, then run the uninstall command once more to remove its git exclusion.
+
+Tell the user the rules stop applying from the next session.
